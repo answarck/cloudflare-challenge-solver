@@ -27,6 +27,8 @@ pub struct Options {
   pub document_wait: Option<Duration>,
   pub traffic: Option<Arc<Traffic>>,
   pub cancel: Option<Arc<AtomicBool>>,
+  pub page: Option<String>,
+  pub hold_navigation: bool,
 }
 
 impl fmt::Debug for Options {
@@ -48,13 +50,29 @@ impl fmt::Debug for Options {
       .field("traffic", &self.traffic.is_some())
       .field("cancel", &self.cancel.is_some())
       .field("transport", &self.transport.is_some())
+      .field("page", &self.page.as_ref().map(String::len))
+      .field("hold_navigation", &self.hold_navigation)
       .finish()
   }
 }
 
 impl Options {
   pub fn new(url: impl Into<String>) -> Self {
-    Options { url: url.into(), wait: DEFAULT_WAIT, machine: None, proxy: None, v8_flags: None, seed: None, country: None, detect_country: false, synthetic: false, allow_gpu_swap: false, transport: None, max_rounds: DEFAULT_ROUNDS, request_timeout: None, document_wait: None, traffic: None, cancel: None }
+    Options { url: url.into(), wait: DEFAULT_WAIT, machine: None, proxy: None, v8_flags: None, seed: None, country: None, detect_country: false, synthetic: false, allow_gpu_swap: false, transport: None, max_rounds: DEFAULT_ROUNDS, request_timeout: None, document_wait: None, traffic: None, cancel: None, page: None, hold_navigation: false }
+  }
+
+  /// Solves this challenge page instead of fetching `url` first: the HTML a client was served at
+  /// `url`. Its tokens were issued to that client's address, so solve through the same exit.
+  pub fn with_page(mut self, html: impl Into<String>) -> Self {
+    self.page = Some(html.into());
+    self
+  }
+
+  /// Stops when the solved challenge leaves its page (form submission or script navigation) and
+  /// returns that request unsent as `Outcome::navigation`, instead of sending and following it.
+  pub fn with_held_navigation(mut self) -> Self {
+    self.hold_navigation = true;
+    self
   }
 
   pub fn with_wait(mut self, wait: Duration) -> Self {

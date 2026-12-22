@@ -1,7 +1,7 @@
 use crate::error::Error;
 use crate::host::{self, RealmKind};
 use crate::impls::interact::Navigated;
-use crate::outcome::{Clearance, Exit, Fingerprint, MachineState, Outcome, Verdict};
+use crate::outcome::{Clearance, Exit, Fingerprint, MachineState, Navigation, Outcome, Verdict};
 use crate::session::{self, Session};
 use crate::{bindings, drift, geo, identity, impls, machine, net, options::Options, runtime, shape, transport};
 use std::cell::RefCell;
@@ -19,6 +19,7 @@ struct Round {
   failed: bool,
   unchallenged: bool,
   errors: Vec<String>,
+  held: Option<Navigation>,
 }
 
 enum Pending {
@@ -30,6 +31,9 @@ pub fn solve(options: &Options) -> Result<Outcome, Error> {
   let started = Instant::now();
   let target = url::Url::parse(&options.url).map_err(|error| Error::Target(error.to_string()))?;
   let host_name = target.host_str().filter(|host| !host.is_empty()).ok_or_else(|| Error::Target("no host".into()))?.to_string();
+  if options.page.as_ref().is_some_and(|html| !challenge_page(0, &[], html.as_bytes())) {
+    return Err(Error::Page("no _cf_chl_opt in it, so it is not a Cloudflare challenge page".into()));
+  }
   if let Some(proxy) = &options.proxy {
     transport::check_proxy(proxy).map_err(Error::Proxy)?;
   }
@@ -59,7 +63,10 @@ pub fn solve(options: &Options) -> Result<Outcome, Error> {
     Some(_) => None,
     None => Some(transport::start(vec![host_name.clone(), "challenges.cloudflare.com".into()], options.proxy.clone(), session.clone(), options.request_timeout, options.traffic.clone())),
   };
-  let mut pending = Pending::Fetch;
+  let mut pending = match &options.page {
+    Some(html) => Pending::Carried { url: options.url.clone(), protocol: "h2".into(), headers: Vec::new(), body: html.as_bytes().to_vec() },
+    None => Pending::Fetch,
+  };
   let mut escalated = false;
   let mut failed = false;
   let mut errors: Vec<String> = Vec::new();
@@ -80,7 +87,10 @@ pub fn solve(options: &Options) -> Result<Outcome, Error> {
   let done = last.ok_or_else(|| Error::Unsolved { elapsed: started.elapsed(), script_errors: errors.clone() })?;
   let challenged = challenge_page(done.status, &done.headers, &done.body);
   let blocked = blocked_page(done.status, &done.headers, &done.body);
-  let cleared = !challenged && !blocked;
+  let cleared = match &done.held {
+    Some(navigation) => has_clearance(&session.jar, &navigation.url),
+    None => !challenged && !blocked,
+  };
   let verdict = if blocked {
     Verdict::Blocked
   } else if !cleared {
@@ -108,8 +118,45 @@ pub fn solve(options: &Options) -> Result<Outcome, Error> {
     elapsed: started.elapsed(),
     state: state(),
     clearance: clearance(&done.url, &host_name, &session.jar),
+    navigation: done.held.clone(),
     script_errors: errors,
   })
+}
+
+fn has_clearance(jar: &Mutex<transport::Jar>, url: &str) -> bool {
+  let host = url::Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_string)).unwrap_or_default();
+  jar.lock().expect("cookie jar").cookies.get(&host).is_some_and(|cookies| cookies.iter().any(|(name, _)| name == "cf_clearance"))
+}
+
+/// The address a challenge page was served at, read from its `_cf_chl_opt`: `cZone` as host and
+/// `cUPMDTk` (or `fa`) without Cloudflare's `__cf_chl_*` tokens as path and query. `cZone` is the
+/// zone's apex, so a page served on a subdomain needs its address passed instead.
+pub fn challenge_url(html: &str) -> Option<String> {
+  let zone = option_string(html, "cZone")?;
+  let path = option_string(html, "cUPMDTk").or_else(|| option_string(html, "fa")).unwrap_or_else(|| "/".into());
+  let mut url = url::Url::parse(&format!("https://{zone}/")).ok()?.join(&path).ok()?;
+  let query = url.query().unwrap_or("").split('&').filter(|pair| !pair.is_empty() && !pair.starts_with("__cf_chl_")).collect::<Vec<_>>().join("&");
+  url.set_query((!query.is_empty()).then_some(query.as_str()));
+  Some(url.into())
+}
+
+/// A quoted value of `_cf_chl_opt`, written as `key: 'value'` or `key:"value"`.
+fn option_string(html: &str, key: &str) -> Option<String> {
+  let options = &html[html.find("_cf_chl_opt")?..];
+  let mut from = 0;
+  while let Some(found) = options[from..].find(key) {
+    let at = from + found;
+    from = at + key.len();
+    if options[..at].chars().next_back().is_some_and(|before| before.is_ascii_alphanumeric() || before == '_' || before == '$') {
+      continue;
+    }
+    let Some(rest) = options[from..].trim_start().strip_prefix(':') else { continue };
+    let rest = rest.trim_start();
+    let quote = rest.chars().next().filter(|quote| matches!(quote, '\'' | '"'))?;
+    let inner = &rest[1..];
+    return inner.find(quote).map(|end| inner[..end].to_string());
+  }
+  None
 }
 
 fn in_thread(session: &Arc<Session>, options: &Options, outgoing: &Option<transport::Outgoing>, pending: Pending, started: Instant) -> Result<Round, Error> {
@@ -128,6 +175,7 @@ fn in_thread(session: &Arc<Session>, options: &Options, outgoing: &Option<transp
 
 fn round(options: &Options, outgoing: &Option<transport::Outgoing>, pending: Pending, started: Instant) -> Result<Round, Error> {
   let session = session::current();
+  impls::interact::hold_navigation(options.hold_navigation);
   let isolate = &mut new_isolate();
   isolate.set_microtasks_policy(v8::MicrotasksPolicy::Auto);
   isolate.set_modify_code_generation_from_strings_callback(impls::trusted_types::modify_code_generation);
@@ -168,7 +216,7 @@ fn round(options: &Options, outgoing: &Option<transport::Outgoing>, pending: Pen
       };
       host::log(format!("document {} {} bytes at {:.0} ms", response.status, response.body.len(), started.elapsed().as_secs_f64() * 1000.0));
       if !challenge_page(response.status, &response.headers, &response.body) {
-        return Ok(Round { status: response.status, protocol: response.protocol, url: response.url, headers: response.headers, body: response.body, escalated: false, failed: false, unchallenged: true, errors: Vec::new() });
+        return Ok(Round { status: response.status, protocol: response.protocol, url: response.url, headers: response.headers, body: response.body, escalated: false, failed: false, unchallenged: true, errors: Vec::new(), held: None });
       }
       response
     }
@@ -181,9 +229,9 @@ fn round(options: &Options, outgoing: &Option<transport::Outgoing>, pending: Pen
   stop_if_halted(started)?;
   let mut clicked = false;
   loop {
-    runtime::run_until(scope, deadline, || (!clicked && impls::trace::has_message("interactiveBegin")) || impls::interact::navigation_done().is_some());
+    runtime::run_until(scope, deadline, || (!clicked && impls::trace::has_message("interactiveBegin")) || left_page());
     stop_if_halted(started)?;
-    if !clicked && impls::trace::has_message("interactiveBegin") && impls::interact::navigation_done().is_none() {
+    if !clicked && impls::trace::has_message("interactiveBegin") && !left_page() {
       clicked = true;
       let context = host::context_of(scope, realm);
       let scope = &mut v8::ContextScope::new(scope, context);
@@ -197,10 +245,17 @@ fn round(options: &Options, outgoing: &Option<transport::Outgoing>, pending: Pen
   let errors = host::with(|host| host.errors.clone());
   let escalated = impls::trace::has_message("interactiveBegin");
   let failed = impls::trace::has_message("fail");
+  if let Some(navigation) = impls::interact::held() {
+    return Ok(Round { status: 0, protocol: String::new(), url: navigation.url.clone(), headers: Vec::new(), body: Vec::new(), escalated, failed, unchallenged: false, errors, held: Some(navigation) });
+  }
   let Some(Navigated { status, protocol, url, headers, body }) = impls::interact::navigation_done() else {
     return Err(Error::Unsolved { elapsed: started.elapsed(), script_errors: errors });
   };
-  Ok(Round { status, protocol, url, headers, body, escalated, failed, unchallenged: false, errors })
+  Ok(Round { status, protocol, url, headers, body, escalated, failed, unchallenged: false, errors, held: None })
+}
+
+fn left_page() -> bool {
+  impls::interact::navigation_held() || impls::interact::navigation_done().is_some()
 }
 
 fn challenge_page(status: u16, headers: &[(String, String)], body: &[u8]) -> bool {
@@ -363,6 +418,17 @@ mod tests {
       }
       seen
     })
+  }
+
+  #[test]
+  fn reads_the_address_a_challenge_page_was_served_at() {
+    let page = r#"<script nonce="n">(function(){window._cf_chl_opt = {cFPWv: 'g',cRay: 'a6dfbb476fa4d96b',cType: 'precursor_interstitial',cUPMDTk:"/questions?__cf_chl_tk=CrExM-token",cvId: '3',cZone: 'stackoverflow.com',fa:"/questions?__cf_chl_f_tk=CrExM-token",md: 'Cpgu',};}());</script>"#;
+    assert_eq!(super::challenge_url(page).as_deref(), Some("https://stackoverflow.com/questions"));
+    let with_query = page.replace("/questions?__cf_chl_tk=CrExM-token", "/search?q=rust&__cf_chl_tk=CrExM-token&tab=new");
+    assert_eq!(super::challenge_url(&with_query).as_deref(), Some("https://stackoverflow.com/search?q=rust&tab=new"));
+    let form_only = page.replace("cUPMDTk:\"/questions?__cf_chl_tk=CrExM-token\",", "");
+    assert_eq!(super::challenge_url(&form_only).as_deref(), Some("https://stackoverflow.com/questions"));
+    assert_eq!(super::challenge_url("<html>no challenge</html>"), None);
   }
 
   #[test]

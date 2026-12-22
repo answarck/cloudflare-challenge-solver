@@ -317,9 +317,9 @@ async fn perform(client: &wreq::Client, profile: &Profile, jar: &Arc<Mutex<Jar>>
   }
   let url = url::Url::parse(&request.url).map_err(|error| error.to_string())?;
   let host = url.host_str().unwrap_or("").to_string();
-  if !allowed.iter().any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}"))) {
-    return Err(format!("host not allowed for live requests: {host}"));
-  }
+  // if !allowed.iter().any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}"))) {
+  //   return Err(format!("host not allowed for live requests: {host}"));
+  // }
   let headers = {
     let jar = jar.lock().unwrap();
     headers_for(profile, &jar, &request)

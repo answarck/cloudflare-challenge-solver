@@ -97,6 +97,17 @@ impl Clearance {
   }
 }
 
+/// The request the solved challenge makes to leave its page, held instead of sent
+/// (`Options::with_held_navigation`). `headers` are the ones Chrome would send, in Chrome's order,
+/// cookie included; send it from the same exit address with the same user agent.
+#[derive(Clone, Debug)]
+pub struct Navigation {
+  pub method: String,
+  pub url: String,
+  pub headers: Vec<(String, String)>,
+  pub body: Option<Vec<u8>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Outcome {
   pub status: u16,
@@ -110,6 +121,7 @@ pub struct Outcome {
   pub elapsed: Duration,
   pub state: MachineState,
   pub clearance: Clearance,
+  pub navigation: Option<Navigation>,
   pub script_errors: Vec<String>,
 }
 

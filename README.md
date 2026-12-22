@@ -1,36 +1,5 @@
 <h1 align="center">cloudflare challenge solver</h1>
 
-<p align="center">Solves and fetches an endpoint that is behind CloudFlare's challenges.</p>
-
-<p align="center">
-  <b>It does not use a browser. A new, slightly different, synthetic fingerprint is generated on runtime for each solve.</b>
-</p>
-
-<h1 align="center">
-  <a href="https://discord.gg/PQQUNm7CJa">Discord</a>
-</h1>
-
-# Being updated. 
-
-### Free API (with Turnstile support)
-
-I'm hosting a **free** API for solving Cloudflare challenge(s). It uses a newer version of this solver, that supports solving custom Turnstile deployments too.
-If that is something you'd wanna try or use, check out: [proofofbot.de](https://proofofbot.de/)
-
-
-**It's free, why?**
-> I'm currently just testing out the infrastructure and looking for feedback, it costs close to nothing for me to host and the base version of the solver itself is open sourced anyways.
-
-## Demo
-
-![uam demo](images/uam.png)
-
-## Speed demo
-
-
-![uam demo](images/leaderboard.png)
-![uam demo](images/speed.png)
-
 
 ## Build
 
@@ -38,68 +7,65 @@ If that is something you'd wanna try or use, check out: [proofofbot.de](https://
 cargo build --release
 ```
 
-## CLI
+## Server
+
+`cf-server` is for clients that meet the challenge themselves. The client POSTs the challenge page it was served. The server solves it, stops at the request the solved page makes next (its form submission or reload), and returns that request unsent, with the clearance for it. The client then sends the request itself.
 
 ```sh
-./scripts/solve.sh https://graph.vshield.pro/
-./target/release/cf-solve https://graph.vshield.pro/ --tunnel
-./target/release/cf-solve https://graph.vshield.pro/ --clearance   
+./target/release/cf-server --listen 127.0.0.1:8080 --tunnel
+curl -s localhost:8080/solve -H 'content-type: application/json' -d "$(jq -n --rawfile html page.html '{html: $html}')"
 ```
 
-## Examples
+`scripts/client.py` does the whole client side. It fetches the page with curl, POSTs each challenge page it gets to the server, and sends the returned request. It prints the page behind the challenge:
 
 ```sh
-# minimal just logs out the response HTTP status
-./scripts/solve.sh https://stackoverflow.com --minimal
-# -> HTTP/2 200
- 
-
-./scripts/solve.sh https://uam.satellitelayer7.st/nginx_status
-# -> ok
-# HTTP 200 after 2669 ms, escalated: bad IP rep, solving PoW
-# fingerprint mac (MacIntel, Chrome 158, Apple M3, 8 cores, 16 GB, 1710x1107 @2x), TLS Chrome 149 (BoringSSL)
-# state seed 0x84f6fefd8da6b78f, battery 23% discharging, downlink 1.4 Mbps, rtt 300 ms (3g), quota 10.00 GiB
-# exit FI (HEL)
-# cookies cf_clearance
-# 2706 ms
-
+python3 scripts/client.py example.com/ -o page.html
+# GET https://example.com/ -> 403, challenge
+# solve 1: not escalated: passed without checkbox in 1197 ms, exit 203.0.113.7 (FI)
+# POST https://example.com/ -> 200
+# done 200 https://example.com/, 221382 bytes
 ```
 
-| flag | meaning |
+It takes `--server` (default `http://127.0.0.1:8080`), `--proxy` (used for curl and the solve), `--wait`, `--rounds` and `-o`.
+
+The answer is that request and nothing else:
+
+```json
+{
+  "method": "POST",
+  "url": "https://example.com/",
+  "headers": [["pragma", "no-cache"], ["user-agent", "Mozilla/5.0 ..."], ["cookie", "cf_clearance=...; __cf_bm=..."], ...],
+  "body": "2c206264b6..."
+}
+```
+
+Send it as it comes back: the headers are Chrome's list in Chrome's order and already carry the clearance cookie and the user agent the solve used, so nothing has to be added or reordered. `body` is `null` for a `GET`.
+
+Anything that did not end in a request to send is an error instead, with no other field:
+
+```json
+{ "error": "no request to send, blocked: Cloudflare refused the request" }
+```
+
+A 4xx means the request was wrong (not a challenge page, bad JSON, no address), a 502 that the solve did not finish. The server's stderr carries the detail.
+
+| request field | meaning |
 |---|---|
-| `--wait <seconds>` | time limit, default 20 |
-| `--proxy <url>` | `http://` or `socks5h://` |
-| `--tunnel` | shorthand for `socks5h://127.0.0.1:1080` |
-| `--machine <dir>` | another machine profile than the compiled-in `profiles/mac` |
-| `--seed <number>` | pins the machine state and identity |
-| `--country <code>` | sets the reported time zone |
-| `--detect-country` | reads the exit country first, then sets the time zone from it |
-| `--synthetic` | composes a fresh coherent identity from the seed |
-| `--unsafe-gpu` | lets that identity use another Apple GPU class |
-| `--clearance` | print the request headers to reuse, instead of the body |
-| `--rounds <n>` | challenges to solve in one call, default 3 |
-| `--v8-flags <flags>` | passed to V8 |
-| `--repeat <n>` `--concurrency <n>` | load mode, one seed per solve, prints aggregate stats |
+| `html` | the challenge page as served |
+| `url` | the address it was served at; read from the page's `cZone` and path when left out, so pass it for subdomains |
+| `proxy` | exit for this solve, overriding the server's `--proxy` |
+| `wait` | time limit in seconds, at most 120 |
+| `seed` | pins the machine state and identity; random per request otherwise |
 
-`CF_LOG=1` prints the run's timeline.
+Without `html` the server fetches `url` itself and holds the request the same way; a `url` that is not challenged then has nothing to send and is an error.
 
-## Site suite
+The page's tokens were issued to the client's address, and `cf_clearance` is bound to the address that solved. So solve through the client's exit (`proxy`) and send the request from that same address. If it is answered with another challenge, POST that page again.
 
-`tests/sites.txt` lists targets as `url | status | body marker`, one per line, `#` for comments. The runner solves them one at a time and checks both:
+Server flags: `--listen` (default `127.0.0.1:8080`), `--concurrency` (solves at once, default the core count), `--proxy`, `--tunnel`, `--wait`, `--machine`, `--synthetic`. The server fetches whatever `url` and `proxy` a request names, so keep it on a private address.
 
-```sh
-./target/release/cf-sites                               # tests/sites.txt, direct
-./target/release/cf-sites --only npmjs --wait 30
-```
+In the library this is `Options::with_page(html)`, `Options::with_held_navigation()` and `Outcome::navigation`, plus `research_cf::challenge_url(html)` for the address.
 
-```
-ok   https://stackoverflow.com/               200 in 2.7 s, 269483 bytes, not escalated: passed without PoW
-ok   https://www.npmjs.com/                   200 in 3.2 s, 32708 bytes, not escalated: passed without PoW
-ok   https://djobiden.space/                  403 in 3.1 s, 555 bytes, not escalated: passed without PoW
-3 of 3 sites ok
-```
-
-A non-zero exit means a site missed its status or marker. `djobiden.space` expects the origin's own nginx 403: the challenge is solved, the origin refuses, and that counts as cleared. A Cloudflare block (`cf-mitigated: block`) does not.
+`CF_LOG=1` prints each solve's timeline to the server's stderr.
 
 ## Library
 
@@ -170,11 +136,7 @@ let jobs: Vec<_> = (0..200).map(|index| Options::new(url).with_seed(index).with_
 let results = research_cf::solve_many(jobs, 20);
 ```
 
-`solve_many` keeps at most `concurrency` solves in flight and returns results in job order. `solve` itself is safe to call from any thread if you would rather drive it yourself. The network runtime is shared; everything else is per solve, including the machine directory and the time zone.
-
-```sh
-./target/release/cf-solve https://graph.vshield.pro/ --tunnel --repeat 200 --concurrency 20
-```
+`solve_many` keeps at most `concurrency` solves in flight and returns results in job order. `solve` itself is safe to call from any thread if you would rather drive it yourself, as `cf-server` does with `--concurrency` worker threads. The network runtime is shared; everything else is per solve, including the machine directory and the time zone.
 
 Machine directories and time zones can differ between concurrent solves:
 
@@ -199,4 +161,4 @@ Peak resident memory is about 140 MB per concurrent solve. `CF_HEAP_MB` (default
 
 Battery and connection come from the seed and the wall clock, so runs minutes apart agree and runs hours apart differ like one laptop would, with no state on disk. The shapes are taken from measured Chrome-on-macOS telemetry: plugged in about 77 percent of the time and at exactly 100 percent in two thirds of samples, 8 to 12 hour discharges, a CC/CV recharge, and the two connection clusters that population shows (4g at 10 Mbps, 3g at 1.4 Mbps, RTT quantised to 50 ms). `storageQuota` and `jsHeapSizeLimit` are the constants Chrome reports there, so they never move.
 
-`--synthetic` composes the reported display, window, cores, memory, colour depth, time zone and languages from corpus (`data/mac-corpus.json`), keeps them coherent, and keeps the GPU the profile was recorded on so canvas, WebGL, audio and font data still match the reported hardware. `--unsafe-gpu` also swaps the GPU class and the WebGL renderer strings, which leaves the rendered output disagreeing with the reported hardware. The corpus is mined offline by scripts outside this repository; nothing here reads telemetry at build or run time.
+`--synthetic` (`Options::with_synthetic_identity`) composes the reported display, window, cores, memory, colour depth, time zone and languages from corpus (`data/mac-corpus.json`), keeps them coherent, and keeps the GPU the profile was recorded on so canvas, WebGL, audio and font data still match the reported hardware. `Options::with_unsafe_gpu` also swaps the GPU class and the WebGL renderer strings, which leaves the rendered output disagreeing with the reported hardware. The corpus is mined offline by scripts outside this repository; nothing here reads telemetry at build or run time.

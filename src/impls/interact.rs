@@ -1,6 +1,39 @@
 use crate::dom::{NodeId, RealmId};
 use crate::host::{self, dom, with, EventData, MouseData};
 use crate::net::{self, Request};
+use std::cell::{Cell, RefCell};
+
+thread_local! {
+  static HOLD: Cell<bool> = const { Cell::new(false) };
+  static HELD: RefCell<Option<crate::outcome::Navigation>> = const { RefCell::new(None) };
+}
+
+/// Makes this thread's next page navigation stop before it is sent; `held` then returns it.
+pub fn hold_navigation(hold: bool) {
+  HOLD.with(|cell| cell.set(hold));
+  HELD.with(|held| held.borrow_mut().take());
+}
+
+pub fn navigation_held() -> bool {
+  HELD.with(|held| held.borrow().is_some())
+}
+
+pub fn held() -> Option<crate::outcome::Navigation> {
+  HELD.with(|held| held.borrow().clone())
+}
+
+fn hold(request: Request) {
+  if navigation_held() {
+    return;
+  }
+  let headers = {
+    let session = crate::session::current();
+    let jar = session.jar.lock().expect("cookie jar");
+    crate::transport::headers_for(&crate::transport::profile(), &jar, &request)
+  };
+  host::log(format!("holding navigation {} {}", request.method, &request.url[..request.url.len().min(110)]));
+  HELD.with(|held| *held.borrow_mut() = Some(crate::outcome::Navigation { method: request.method, url: request.url, headers, body: request.body }));
+}
 
 pub struct Navigation {
   pub url: String,
@@ -189,8 +222,12 @@ pub fn click_checkbox<'s>(scope: &mut v8::PinScope<'s, '_>) -> bool {
   true
 }
 fn start_navigation(method: &str, url: String, body: Option<Vec<u8>>, referrer: Option<String>, label: &'static str) {
-  with(|host| host.misc.insert("final-navigation", Box::new(Navigation { url: url.clone(), status: None, protocol: String::new(), body: Vec::new(), headers: Vec::new() })));
   let request = Request { method: method.into(), url, headers: Vec::new(), body, context: label, kind: "document", referrer };
+  if HOLD.with(Cell::get) {
+    hold(request);
+    return;
+  }
+  with(|host| host.misc.insert("final-navigation", Box::new(Navigation { url: request.url.clone(), status: None, protocol: String::new(), body: Vec::new(), headers: Vec::new() })));
   net::send_following(
     request,
     Box::new(move |_scope, response| {

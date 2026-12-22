@@ -8,12 +8,8 @@ name = "research_cf"
 path = "src/lib.rs"
 
 [[bin]]
-name = "cf-solve"
-path = "src/bin/cf-solve.rs"
-
-[[bin]]
-name = "cf-sites"
-path = "src/bin/cf-sites.rs"
+name = "cf-server"
+path = "src/bin/cf-server.rs"
 
 [dependencies]
 brotli = "8"
@@ -23,6 +19,7 @@ html5ever = "0.40.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10"
+tiny_http = "0.12"
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros"] }
 url = "2"
 v8 = "152.2.0"
