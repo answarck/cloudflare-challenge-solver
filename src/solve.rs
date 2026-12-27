@@ -52,6 +52,15 @@ pub fn solve(options: &Options) -> Result<Outcome, Error> {
   let identity = options.synthetic.then(|| identity::synthesise(seed, options.allow_gpu_swap, zone.as_deref())).flatten();
   session::enter(Session::on_machine(seed, identity, machine, zone));
   let session = session::current();
+  if !options.cookies.is_empty() {
+    let mut jar = session.jar.lock().expect("cookie jar");
+    let held = jar.cookies.entry(host_name.clone()).or_default();
+    for (name, value) in &options.cookies {
+      held.retain(|(existing, _)| existing != name);
+      held.push((name.clone(), value.clone()));
+    }
+    host::log(format!("starting with {} cookies from the client: {}", options.cookies.len(), options.cookies.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")));
+  }
   if let Some(cancel) = &options.cancel {
     session.set_cancel(cancel.clone());
   }

@@ -16,7 +16,7 @@ cargo build --release
 curl -s localhost:8080/solve -H 'content-type: application/json' -d "$(jq -n --rawfile html page.html '{html: $html}')"
 ```
 
-`scripts/client.py` does the whole client side. It fetches the page with curl, POSTs each challenge page it gets to the server, and sends the returned request. It prints the page behind the challenge:
+`scripts/client.py` does the whole client side. It fetches the page, POSTs each challenge page it gets to the server, and sends the returned request. It prints the page behind the challenge:
 
 ```sh
 python3 scripts/client.py example.com/ -o page.html
@@ -26,7 +26,24 @@ python3 scripts/client.py example.com/ -o page.html
 # done 200 https://example.com/, 221382 bytes
 ```
 
-It takes `--server` (default `http://127.0.0.1:8080`), `--proxy` (used for curl and the solve), `--wait`, `--rounds` and `-o`.
+It takes `--server` (default `http://127.0.0.1:8080`), `--proxy` (used for the client and the solve), `--wait`, `--rounds`, `--curl` and `-o`.
+
+### The client's own fingerprint decides whether a challenge is solvable
+
+Cloudflare scores the request that gets challenged. A host set to challenge non-browser clients issues a challenge whose verdict is already decided: the widget answers `fail` however well it is solved, and the clearance it hands out does not clear. No solver can pass that, so the client has to request as a browser does, TLS fingerprint included. `scripts/client.py` uses [curl_cffi](https://pypi.org/project/curl_cffi/) for that:
+
+```sh
+pip install curl_cffi
+```
+
+Without it the script falls back to curl and says so. Plain curl is fine against a host that challenges browsers too, and hopeless against one that only challenges non-browsers:
+
+| | plain curl | curl_cffi impersonating Chrome |
+|---|---|---|
+| `stackoverflow.com/questions` | 403 challenge, solved, 200 | 403 challenge, solved, 200 |
+| `www.coinbase.com` | 403 challenge, widget fails, never clears | 200, not challenged at all |
+
+A client in another language needs the same thing: utls in Go, `wreq` or `rquest` in Rust, impersonation in whatever stack it uses.
 
 The answer is that request and nothing else:
 
@@ -53,6 +70,7 @@ A 4xx means the request was wrong (not a challenge page, bad JSON, no address), 
 |---|---|
 | `html` | the challenge page as served |
 | `url` | the address it was served at; read from the page's `cZone` and path when left out, so pass it for subdomains |
+| `cookies` | a `Cookie` header of what the client holds for that host; the challenge token is tied to the session `__cf_bm` names, so forward it |
 | `proxy` | exit for this solve, overriding the server's `--proxy` |
 | `wait` | time limit in seconds, at most 120 |
 | `seed` | pins the machine state and identity; random per request otherwise |
@@ -63,7 +81,7 @@ The page's tokens were issued to the client's address, and `cf_clearance` is bou
 
 Server flags: `--listen` (default `127.0.0.1:8080`), `--concurrency` (solves at once, default the core count), `--proxy`, `--tunnel`, `--wait`, `--machine`, `--synthetic`. The server fetches whatever `url` and `proxy` a request names, so keep it on a private address.
 
-In the library this is `Options::with_page(html)`, `Options::with_held_navigation()` and `Outcome::navigation`, plus `research_cf::challenge_url(html)` for the address.
+In the library this is `Options::with_page(html)`, `Options::with_held_navigation()`, `Options::with_cookie_header(header)` and `Outcome::navigation`, plus `research_cf::challenge_url(html)` for the address.
 
 `CF_LOG=1` prints each solve's timeline to the server's stderr.
 

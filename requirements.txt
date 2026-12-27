@@ -1,0 +1,4 @@
+certifi==2026.11.20
+cffi==2.1.1
+curl_cffi==0.17.1
+pycparser==3.12

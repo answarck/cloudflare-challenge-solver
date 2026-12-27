@@ -19,6 +19,7 @@ const MAX_WAIT: Duration = Duration::from_secs(120);
 struct SolveRequest {
   html: Option<String>,
   url: Option<String>,
+  cookies: Option<String>,
   proxy: Option<String>,
   wait: Option<f64>,
   seed: Option<u64>,
@@ -116,6 +117,9 @@ fn solve(config: &Config, request: &mut tiny_http::Request) -> (u16, Value) {
   let mut options = Options::new(url).with_held_navigation().with_seed(job.seed.unwrap_or_else(random_seed));
   if let Some(html) = job.html {
     options = options.with_page(html);
+  }
+  if let Some(cookies) = &job.cookies {
+    options = options.with_cookie_header(cookies);
   }
   if let Some(proxy) = job.proxy.or_else(|| config.proxy.clone()) {
     options = options.with_proxy(proxy);

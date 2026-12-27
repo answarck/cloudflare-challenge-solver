@@ -29,6 +29,7 @@ pub struct Options {
   pub cancel: Option<Arc<AtomicBool>>,
   pub page: Option<String>,
   pub hold_navigation: bool,
+  pub cookies: Vec<(String, String)>,
 }
 
 impl fmt::Debug for Options {
@@ -52,13 +53,33 @@ impl fmt::Debug for Options {
       .field("transport", &self.transport.is_some())
       .field("page", &self.page.as_ref().map(String::len))
       .field("hold_navigation", &self.hold_navigation)
+      .field("cookies", &self.cookies.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>())
       .finish()
   }
 }
 
 impl Options {
   pub fn new(url: impl Into<String>) -> Self {
-    Options { url: url.into(), wait: DEFAULT_WAIT, machine: None, proxy: None, v8_flags: None, seed: None, country: None, detect_country: false, synthetic: false, allow_gpu_swap: false, transport: None, max_rounds: DEFAULT_ROUNDS, request_timeout: None, document_wait: None, traffic: None, cancel: None, page: None, hold_navigation: false }
+    Options { url: url.into(), wait: DEFAULT_WAIT, machine: None, proxy: None, v8_flags: None, seed: None, country: None, detect_country: false, synthetic: false, allow_gpu_swap: false, transport: None, max_rounds: DEFAULT_ROUNDS, request_timeout: None, document_wait: None, traffic: None, cancel: None, page: None, hold_navigation: false, cookies: Vec::new() }
+  }
+
+  /// Cookies the challenged client already holds for the target host, `__cf_bm` above all. The
+  /// challenge token in the page was minted for the session that cookie names, so a solve that
+  /// starts without it presents a different session and strict challenges fail it.
+  pub fn with_cookies(mut self, cookies: Vec<(String, String)>) -> Self {
+    self.cookies = cookies;
+    self
+  }
+
+  /// The cookies from a `Cookie` header, `name=value` pairs separated by `;`.
+  pub fn with_cookie_header(self, header: &str) -> Self {
+    let cookies = header
+      .split(';')
+      .filter_map(|pair| pair.split_once('='))
+      .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+      .filter(|(name, _)| !name.is_empty())
+      .collect();
+    self.with_cookies(cookies)
   }
 
   /// Solves this challenge page instead of fetching `url` first: the HTML a client was served at
